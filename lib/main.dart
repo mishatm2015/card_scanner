@@ -1,0 +1,641 @@
+import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
+import 'dart:io';
+
+void main() {
+  runApp(const MyApp());
+}
+
+class MyApp extends StatelessWidget {
+  const MyApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'Business Card Scanner',
+      theme: ThemeData(
+        colorScheme: ColorScheme.fromSeed(seedColor: Colors.blue),
+        useMaterial3: true,
+      ),
+      home: const BusinessCardScanner(),
+    );
+  }
+}
+
+class BusinessCardScanner extends StatefulWidget {
+  const BusinessCardScanner({super.key});
+
+  @override
+  State<BusinessCardScanner> createState() => _BusinessCardScannerState();
+}
+
+class _BusinessCardScannerState extends State<BusinessCardScanner> {
+  final TextEditingController _nameController = TextEditingController();
+  final TextEditingController _companyController = TextEditingController();
+  final TextEditingController _emailController = TextEditingController();
+  final TextEditingController _phoneController = TextEditingController();
+
+  final ImagePicker _picker = ImagePicker();
+  bool _isProcessing = false;
+
+  Future<void> _scanCard() async {
+    try {
+      // Show option to pick from camera or gallery
+      final ImageSource? source = await showDialog<ImageSource>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Select Image Source'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.camera_alt),
+                title: const Text('Camera'),
+                onTap: () => Navigator.pop(context, ImageSource.camera),
+              ),
+              ListTile(
+                leading: const Icon(Icons.photo_library),
+                title: const Text('Gallery'),
+                onTap: () => Navigator.pop(context, ImageSource.gallery),
+              ),
+            ],
+          ),
+        ),
+      );
+
+      if (source == null) return;
+
+      setState(() {
+        _isProcessing = true;
+      });
+
+      final XFile? image = await _picker.pickImage(source: source);
+
+      if (image != null) {
+        await _processImage(image.path);
+      }
+    } catch (e) {
+      _showError('Error: ${e.toString()}');
+    } finally {
+      setState(() {
+        _isProcessing = false;
+      });
+    }
+  }
+
+  Future<void> _processImage(String imagePath) async {
+    try {
+      final inputImage = InputImage.fromFilePath(imagePath);
+      final textRecognizer = TextRecognizer(script: TextRecognitionScript.latin);
+
+      final RecognizedText recognizedText =
+          await textRecognizer.processImage(inputImage);
+
+      String fullText = recognizedText.text;
+      print('Recognized Text:\n$fullText');
+
+      // Extract details from the recognized text
+      _extractDetails(fullText);
+
+      await textRecognizer.close();
+    } catch (e) {
+      _showError('Error processing image: ${e.toString()}');
+    }
+  }
+
+  void _extractDetails(String text) {
+    final noisePatterns = [
+      RegExp(r'F\d+$', caseSensitive: false),
+      RegExp(r'PrtScr', caseSensitive: false),
+      RegExp(r'Backspac', caseSensitive: false),
+      RegExp(r'Insert|Delete', caseSensitive: false),
+      RegExp(r'Sign In', caseSensitive: false),
+      RegExp(r'°C|Sunny', caseSensitive: false),
+      RegExp(r'Create Learn Support', caseSensitive: false),
+      RegExp(r'free-business-card-maker', caseSensitive: false),
+      RegExp(r'^[%&()]+$'),
+    ];
+
+    final emailRegExp = RegExp(
+      r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}',
+      caseSensitive: false,
+    );
+    final phoneRegExp = RegExp(
+      r'(?:\+?\d{1,3}[\s.\-]?)?(?:\(?\d{2,5}\)?[\s.\-]?){2,4}\d{2,5}',
+    );
+    final websiteRegExp = RegExp(
+      r'(?:https?:\/\/)?(?:www\.)?[A-Za-z0-9-]+\.[A-Za-z]{2,}(?:\.[A-Za-z]{2,})?',
+      caseSensitive: false,
+    );
+
+    final rawLines = text
+        .split('\n')
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty)
+        .where((line) {
+          if (line.length < 2) {
+            return false;
+          }
+          if (RegExp(r'^[^\w\s]+$').hasMatch(line)) {
+            return false;
+          }
+          return !noisePatterns.any((pattern) => pattern.hasMatch(line));
+        })
+        .toList();
+
+    String cleanPhone(String value) {
+      final cleaned = value.replaceAll(RegExp(r'[^\d+]'), '');
+      if (cleaned.startsWith('+')) {
+        return cleaned;
+      }
+      return cleaned;
+    }
+
+    String? pickPhoneFromText(String source) {
+      final matches = phoneRegExp.allMatches(source);
+      String? best;
+      for (final match in matches) {
+        final candidate = cleanPhone(match.group(0) ?? '');
+        final digits = candidate.replaceAll('+', '');
+        if (digits.length < 7 || digits.length > 15) {
+          continue;
+        }
+        if (best == null || digits.length > best.replaceAll('+', '').length) {
+          best = candidate;
+        }
+      }
+      return best;
+    }
+
+    final email = emailRegExp.firstMatch(text)?.group(0);
+
+    String? phone;
+    for (final line in rawLines) {
+      final lower = line.toLowerCase();
+      if (lower.contains('phone') ||
+          lower.contains('mobile') ||
+          lower.contains('mob') ||
+          lower.contains('tel') ||
+          lower.contains('contact')) {
+        phone = pickPhoneFromText(line);
+        if (phone != null) {
+          break;
+        }
+      }
+    }
+    phone ??= pickPhoneFromText(text);
+
+    final addressKeywords = [
+      'street',
+      'st',
+      'road',
+      'rd',
+      'avenue',
+      'ave',
+      'lane',
+      'ln',
+      'drive',
+      'dr',
+      'boulevard',
+      'blvd',
+      'floor',
+      'fl',
+      'suite',
+      'ste',
+      'building',
+      'near',
+      'behind',
+      'opposite',
+      'opp',
+      'po box',
+      'p.o',
+      'pin',
+      'zip',
+      'city',
+      'state',
+    ];
+    final designationKeywords = [
+      'ceo',
+      'cto',
+      'cfo',
+      'manager',
+      'director',
+      'founder',
+      'owner',
+      'engineer',
+      'developer',
+      'designer',
+      'consultant',
+      'sales',
+      'marketing',
+      'executive',
+      'president',
+      'vice president',
+      'assistant',
+      'officer',
+      'specialist',
+      'department',
+    ];
+    final companyKeywords = [
+      'inc',
+      'llc',
+      'ltd',
+      'limited',
+      'corp',
+      'corporation',
+      'company',
+      'co.',
+      'group',
+      'solutions',
+      'solution',
+      'systems',
+      'technologies',
+      'technology',
+      'tech',
+      'services',
+      'service',
+      'hospital',
+      'clinic',
+      'medical',
+      'pharma',
+      'labs',
+      'school',
+      'college',
+      'university',
+      'studio',
+      'agency',
+      'associates',
+      'enterprises',
+      'traders',
+      'pvt',
+      'private',
+    ];
+
+    bool hasMostlyLetters(String value) {
+      final letters = RegExp(r'[A-Za-z]').allMatches(value).length;
+      return letters >= (value.length * 0.55);
+    }
+
+    bool looksLikeAddress(String lowerLine) {
+      return addressKeywords.any((keyword) => lowerLine.contains(keyword)) ||
+          RegExp(r'\b\d{5,6}\b').hasMatch(lowerLine);
+    }
+
+    bool looksLikeDesignation(String lowerLine) {
+      return designationKeywords.any((keyword) => lowerLine.contains(keyword));
+    }
+
+    bool looksLikeCompanyKeyword(String lowerLine) {
+      return companyKeywords.any((keyword) => lowerLine.contains(keyword));
+    }
+
+    bool looksLikeWebsite(String line) {
+      return line.toLowerCase().contains('www.') || websiteRegExp.hasMatch(line);
+    }
+
+    bool isContactLine(String line) {
+      final lowerLine = line.toLowerCase();
+      return emailRegExp.hasMatch(line) ||
+          phoneRegExp.hasMatch(line) ||
+          lowerLine.contains('email') ||
+          lowerLine.contains('phone') ||
+          lowerLine.contains('mobile') ||
+          lowerLine.contains('mob') ||
+          lowerLine.contains('tel') ||
+          looksLikeWebsite(line);
+    }
+
+    int nameScore(String line, int index) {
+      final lowerLine = line.toLowerCase();
+      if (isContactLine(line) || looksLikeAddress(lowerLine)) {
+        return -100;
+      }
+      if (!hasMostlyLetters(line)) {
+        return -100;
+      }
+
+      final words = line.split(RegExp(r'\s+')).where((word) => word.isNotEmpty).toList();
+      if (words.isEmpty || words.length > 4) {
+        return -100;
+      }
+      if (!RegExp(r"^[A-Za-z .'\-]+$").hasMatch(line)) {
+        return -100;
+      }
+
+      var score = 0;
+      if (index <= 2) {
+        score += 20;
+      }
+      if (words.length == 2) {
+        score += 30;
+      } else if (words.length == 3) {
+        score += 20;
+      } else if (words.length == 1) {
+        score += 12;
+      }
+      if (line.length >= 4 && line.length <= 28) {
+        score += 15;
+      }
+      if (words.every((word) => word[0] == word[0].toUpperCase())) {
+        score += 20;
+      }
+      if (line == line.toUpperCase() && words.length >= 2) {
+        score -= 12;
+      }
+      if (looksLikeCompanyKeyword(lowerLine)) {
+        score -= 35;
+      }
+      if (looksLikeDesignation(lowerLine)) {
+        score -= 15;
+      }
+      return score;
+    }
+
+    int companyScore(String line, int index) {
+      final lowerLine = line.toLowerCase();
+      if (isContactLine(line) || looksLikeAddress(lowerLine)) {
+        return -100;
+      }
+      if (!hasMostlyLetters(line)) {
+        return -100;
+      }
+
+      final words = line.split(RegExp(r'\s+')).where((word) => word.isNotEmpty).toList();
+      if (words.isEmpty) {
+        return -100;
+      }
+      if (!RegExp(r"^[A-Za-z0-9 .,'&()\-]+$").hasMatch(line)) {
+        return -100;
+      }
+
+      var score = 0;
+      if (index <= 3) {
+        score += 18;
+      }
+      if (words.length >= 2) {
+        score += 20;
+      }
+      if (line.length >= 6 && line.length <= 42) {
+        score += 15;
+      }
+      if (line == line.toUpperCase()) {
+        score += 18;
+      }
+      if (looksLikeCompanyKeyword(lowerLine)) {
+        score += 30;
+      }
+      if (looksLikeDesignation(lowerLine)) {
+        score -= 18;
+      }
+      return score;
+    }
+
+    String? name;
+    String? company;
+    var bestNameScore = -100;
+    var bestCompanyScore = -100;
+
+    for (var i = 0; i < rawLines.length; i++) {
+      final line = rawLines[i];
+      final currentNameScore = nameScore(line, i);
+      if (currentNameScore > bestNameScore) {
+        bestNameScore = currentNameScore;
+        name = line;
+      }
+
+      final currentCompanyScore = companyScore(line, i);
+      if (currentCompanyScore > bestCompanyScore) {
+        bestCompanyScore = currentCompanyScore;
+        company = line;
+      }
+    }
+
+    if (bestNameScore < 20) {
+      name = null;
+    }
+    if (bestCompanyScore < 20) {
+      company = null;
+    }
+    if (name != null && company == name) {
+      company = rawLines
+          .where((line) => line != name)
+          .fold<String?>(
+            null,
+            (best, line) {
+              if (best == null) {
+                return companyScore(line, rawLines.indexOf(line)) > 20 ? line : null;
+              }
+              return companyScore(line, rawLines.indexOf(line)) >
+                      companyScore(best, rawLines.indexOf(best))
+                  ? line
+                  : best;
+            },
+          );
+    }
+
+    // Update text fields
+    setState(() {
+      _nameController.text = name ?? '';
+      _companyController.text = company ?? '';
+      _emailController.text = email ?? '';
+      _phoneController.text = phone ?? '';
+    });
+
+    // Show success message
+    if (email != null || phone != null || name != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Business card information extracted successfully!'),
+          backgroundColor: Colors.green,
+        ),
+      );
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('No information could be extracted. Please try again.'),
+          backgroundColor: Colors.orange,
+        ),
+      );
+    }
+  }
+
+  void _showError(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: Colors.red,
+      ),
+    );
+  }
+
+  void _clearFields() {
+    setState(() {
+      _nameController.clear();
+      _companyController.clear();
+      _emailController.clear();
+      _phoneController.clear();
+    });
+  }
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    _companyController.dispose();
+    _emailController.dispose();
+    _phoneController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Business Card Scanner'),
+        backgroundColor: Theme.of(context).colorScheme.inversePrimary,
+        elevation: 2,
+      ),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(20.0),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // Header
+            Card(
+              elevation: 4,
+              child: Padding(
+                padding: const EdgeInsets.all(20.0),
+                child: Column(
+                  children: [
+                    Icon(
+                      Icons.business_center,
+                      size: 64,
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                    const SizedBox(height: 16),
+                    const Text(
+                      'Scan Business Card',
+                      style: TextStyle(
+                        fontSize: 24,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Take a photo or select from gallery',
+                      style: TextStyle(
+                        color: Colors.grey[600],
+                        fontSize: 14,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 24),
+
+            // Text Fields
+            TextField(
+              controller: _nameController,
+              decoration: InputDecoration(
+                labelText: 'Name',
+                hintText: 'Full Name',
+                prefixIcon: const Icon(Icons.person),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                filled: true,
+                fillColor: Colors.grey[50],
+              ),
+            ),
+            const SizedBox(height: 16),
+
+            TextField(
+              controller: _companyController,
+              decoration: InputDecoration(
+                labelText: 'Company',
+                hintText: 'Company Name',
+                prefixIcon: const Icon(Icons.business),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                filled: true,
+                fillColor: Colors.grey[50],
+              ),
+            ),
+            const SizedBox(height: 16),
+
+            TextField(
+              controller: _emailController,
+              keyboardType: TextInputType.emailAddress,
+              decoration: InputDecoration(
+                labelText: 'Email',
+                hintText: 'email@example.com',
+                prefixIcon: const Icon(Icons.email),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                filled: true,
+                fillColor: Colors.grey[50],
+              ),
+            ),
+            const SizedBox(height: 16),
+
+            TextField(
+              controller: _phoneController,
+              keyboardType: TextInputType.phone,
+              decoration: InputDecoration(
+                labelText: 'Phone',
+                hintText: '+1234567890',
+                prefixIcon: const Icon(Icons.phone),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                filled: true,
+                fillColor: Colors.grey[50],
+              ),
+            ),
+            const SizedBox(height: 32),
+
+            // Action Buttons
+            ElevatedButton.icon(
+              onPressed: _isProcessing ? null : _scanCard,
+              icon: _isProcessing
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                      ),
+                    )
+                  : const Icon(Icons.camera_alt),
+              label: Text(_isProcessing ? 'Processing...' : 'Scan Business Card'),
+              style: ElevatedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(vertical: 16),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                backgroundColor: Theme.of(context).colorScheme.primary,
+                foregroundColor: Colors.white,
+              ),
+            ),
+            const SizedBox(height: 12),
+
+            OutlinedButton.icon(
+              onPressed: _clearFields,
+              icon: const Icon(Icons.clear),
+              label: const Text('Clear All Fields'),
+              style: OutlinedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(vertical: 16),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
