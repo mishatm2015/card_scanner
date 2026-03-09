@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 import 'dart:io';
@@ -35,9 +36,11 @@ class _BusinessCardScannerState extends State<BusinessCardScanner> {
   final TextEditingController _companyController = TextEditingController();
   final TextEditingController _emailController = TextEditingController();
   final TextEditingController _phoneController = TextEditingController();
+  final TextEditingController _fullTextController = TextEditingController();
 
   final ImagePicker _picker = ImagePicker();
   bool _isProcessing = false;
+  String _recognizedFullText = '';
 
   Future<void> _scanCard() async {
     try {
@@ -94,6 +97,12 @@ class _BusinessCardScannerState extends State<BusinessCardScanner> {
 
       String fullText = recognizedText.text;
       print('Recognized Text:\n$fullText');
+      
+      // Store the full recognized text
+      setState(() {
+        _recognizedFullText = fullText;
+        _fullTextController.text = fullText;
+      });
 
       // Extract details from the recognized text
       _extractDetails(fullText);
@@ -306,7 +315,7 @@ class _BusinessCardScannerState extends State<BusinessCardScanner> {
           looksLikeWebsite(line);
     }
 
-    int nameScore(String line, int index) {
+    int nameScore(String line, int index, List<String> allLines) {
       final lowerLine = line.toLowerCase();
       if (isContactLine(line) || looksLikeAddress(lowerLine)) {
         return -100;
@@ -323,32 +332,56 @@ class _BusinessCardScannerState extends State<BusinessCardScanner> {
         return -100;
       }
 
+      // Penalize generic phrases that are section headers, not names
+      final genericPhrases = [
+        'your support team',
+        'support team',
+        'contact us',
+        'our team',
+        'team members',
+        'staff',
+        'personnel',
+        'taking care',
+      ];
+      if (genericPhrases.any((phrase) => lowerLine.contains(phrase))) {
+        return -50;
+      }
+
       var score = 0;
       if (index <= 2) {
         score += 20;
       }
       if (words.length == 2) {
-        score += 30;
+        score += 35; // Two-word names are most common (First Last)
       } else if (words.length == 3) {
-        score += 20;
+        score += 15; // Three words less common
       } else if (words.length == 1) {
-        score += 12;
+        score += 8; // Single word names less common
       }
       if (line.length >= 4 && line.length <= 28) {
         score += 15;
       }
       if (words.every((word) => word[0] == word[0].toUpperCase())) {
-        score += 20;
+        score += 25; // Proper case is strong indicator
       }
       if (line == line.toUpperCase() && words.length >= 2) {
-        score -= 12;
+        score -= 15; // All caps less likely to be a name
       }
       if (looksLikeCompanyKeyword(lowerLine)) {
-        score -= 35;
+        score -= 40;
       }
       if (looksLikeDesignation(lowerLine)) {
-        score -= 15;
+        score -= 20;
       }
+      
+      // Bonus: if next line looks like a designation, this is likely the name
+      if (index + 1 < allLines.length) {
+        final nextLine = allLines[index + 1].toLowerCase();
+        if (looksLikeDesignation(nextLine)) {
+          score += 30; // Strong indicator this is a name
+        }
+      }
+      
       return score;
     }
 
@@ -369,25 +402,45 @@ class _BusinessCardScannerState extends State<BusinessCardScanner> {
         return -100;
       }
 
+      // Penalize generic phrases
+      final genericPhrases = [
+        'your support team',
+        'support team',
+        'taking care',
+        'contact us',
+      ];
+      if (genericPhrases.any((phrase) => lowerLine.contains(phrase))) {
+        return -50;
+      }
+
       var score = 0;
       if (index <= 3) {
-        score += 18;
+        score += 20; // Companies often appear early
       }
-      if (words.length >= 2) {
+      // Single word companies are common (brand names like "Ariel")
+      if (words.length == 1) {
+        score += 25;
+      } else if (words.length >= 2) {
         score += 20;
       }
-      if (line.length >= 6 && line.length <= 42) {
+      if (line.length >= 3 && line.length <= 42) {
         score += 15;
       }
       if (line == line.toUpperCase()) {
-        score += 18;
+        score += 20; // All caps often indicates company
       }
       if (looksLikeCompanyKeyword(lowerLine)) {
-        score += 30;
+        score += 35;
       }
       if (looksLikeDesignation(lowerLine)) {
-        score -= 18;
+        score -= 25;
       }
+      
+      // Bonus for single-word brand names (common pattern)
+      if (words.length == 1 && line.length >= 3 && line.length <= 15) {
+        score += 15;
+      }
+      
       return score;
     }
 
@@ -398,7 +451,7 @@ class _BusinessCardScannerState extends State<BusinessCardScanner> {
 
     for (var i = 0; i < rawLines.length; i++) {
       final line = rawLines[i];
-      final currentNameScore = nameScore(line, i);
+      final currentNameScore = nameScore(line, i, rawLines);
       if (currentNameScore > bestNameScore) {
         bestNameScore = currentNameScore;
         name = line;
@@ -475,7 +528,29 @@ class _BusinessCardScannerState extends State<BusinessCardScanner> {
       _companyController.clear();
       _emailController.clear();
       _phoneController.clear();
+      _fullTextController.clear();
+      _recognizedFullText = '';
     });
+  }
+
+  Future<void> _copyFullText() async {
+    if (_recognizedFullText.isNotEmpty) {
+      await Clipboard.setData(ClipboardData(text: _recognizedFullText));
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Full text copied to clipboard!'),
+          backgroundColor: Colors.green,
+          duration: Duration(seconds: 2),
+        ),
+      );
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('No text to copy'),
+          backgroundColor: Colors.orange,
+        ),
+      );
+    }
   }
 
   @override
@@ -484,6 +559,7 @@ class _BusinessCardScannerState extends State<BusinessCardScanner> {
     _companyController.dispose();
     _emailController.dispose();
     _phoneController.dispose();
+    _fullTextController.dispose();
     super.dispose();
   }
 
@@ -593,6 +669,55 @@ class _BusinessCardScannerState extends State<BusinessCardScanner> {
                 ),
                 filled: true,
                 fillColor: Colors.grey[50],
+              ),
+            ),
+            const SizedBox(height: 16),
+
+            // Full Recognized Text Field
+            Card(
+              elevation: 2,
+              child: Padding(
+                padding: const EdgeInsets.all(12.0),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          'All Recognized Text',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.copy),
+                          tooltip: 'Copy to clipboard',
+                          onPressed: _copyFullText,
+                          color: Theme.of(context).colorScheme.primary,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: _fullTextController,
+                      maxLines: 8,
+                      minLines: 4,
+                      readOnly: true,
+                      decoration: InputDecoration(
+                        hintText: 'Full recognized text will appear here...',
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        filled: true,
+                        fillColor: Colors.grey[50],
+                        contentPadding: const EdgeInsets.all(12),
+                      ),
+                      style: const TextStyle(fontSize: 14),
+                    ),
+                  ],
+                ),
               ),
             ),
             const SizedBox(height: 32),
