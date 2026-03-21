@@ -31,6 +31,7 @@ dependencies:
   camera: ^0.10.5
   google_mlkit_text_recognition: ^0.11.0
   image_picker: ^1.0.7
+  tflite_flutter: ^0.12.1
   flutter:
     sdk: flutter
 
@@ -59,6 +60,9 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+  assets:
+    - appsales/assets/vocab.txt
+    - appsales/assets/ner_model.tflite
 
   # To add assets to your application, add an assets section, like this:
   # assets:

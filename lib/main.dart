@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
-import 'dart:io';
+import 'services/card_ner_service.dart';
 
 void main() {
   runApp(const MyApp());
@@ -37,10 +37,55 @@ class _BusinessCardScannerState extends State<BusinessCardScanner> {
   final TextEditingController _emailController = TextEditingController();
   final TextEditingController _phoneController = TextEditingController();
   final TextEditingController _fullTextController = TextEditingController();
+  final TextEditingController _appsalesResultController = TextEditingController();
 
   final ImagePicker _picker = ImagePicker();
+  final CardNerService _cardNerService = CardNerService();
   bool _isProcessing = false;
   String _recognizedFullText = '';
+  String _appsalesStatus = 'Appsales model not initialized yet.';
+
+  String _formatAppsalesResult(String? name, String? company) {
+    final resolvedName = (name == null || name.trim().isEmpty) ? 'Not found' : name;
+    final resolvedCompany =
+        (company == null || company.trim().isEmpty) ? 'Not found' : company;
+    return 'Name: $resolvedName\nCompany: $resolvedCompany';
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _initializeNer();
+  }
+
+  Future<void> _initializeNer() async {
+    try {
+      await _cardNerService.initialize();
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _appsalesStatus = 'Appsales model ready.';
+        _appsalesResultController.text =
+            'Model ready. Scan a card to see NAME/COMPANY result.';
+      });
+    } catch (e) {
+      // Keep regex fallback active even if model init fails.
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _appsalesStatus = 'Appsales model failed to load.';
+        _appsalesResultController.text =
+            'Appsales model not loaded.\n'
+            'Expected assets:\n'
+            '- appsales/assets/ner_model.tflite\n'
+            '- appsales/assets/vocab.txt\n'
+            'Error: $e';
+      });
+      debugPrint('CardNerService initialize failed: $e');
+    }
+  }
 
   Future<void> _scanCard() async {
     try {
@@ -105,7 +150,7 @@ class _BusinessCardScannerState extends State<BusinessCardScanner> {
       });
 
       // Extract details from the recognized text
-      _extractDetails(fullText);
+      await _extractDetails(fullText);
 
       await textRecognizer.close();
     } catch (e) {
@@ -113,7 +158,7 @@ class _BusinessCardScannerState extends State<BusinessCardScanner> {
     }
   }
 
-  void _extractDetails(String text) {
+  Future<void> _extractDetails(String text) async {
     final noisePatterns = [
       RegExp(r'F\d+$', caseSensitive: false),
       RegExp(r'PrtScr', caseSensitive: false),
@@ -487,12 +532,34 @@ class _BusinessCardScannerState extends State<BusinessCardScanner> {
           );
     }
 
+    String? appsalesName;
+    String? appsalesCompany;
+    if (_cardNerService.isReady) {
+      final mlResult = await _cardNerService.extract(text);
+      appsalesName = mlResult.name;
+      appsalesCompany = mlResult.company;
+      name = mlResult.name ?? name;
+      company = mlResult.company ?? company;
+      _appsalesStatus = 'Appsales model ready.';
+    } else {
+      _appsalesStatus = 'Appsales model not ready.';
+    }
+
     // Update text fields
     setState(() {
       _nameController.text = name ?? '';
       _companyController.text = company ?? '';
       _emailController.text = email ?? '';
       _phoneController.text = phone ?? '';
+      _appsalesResultController.text = _formatAppsalesResult(
+        appsalesName,
+        appsalesCompany,
+      );
+      if (!_cardNerService.isReady) {
+        _appsalesResultController.text =
+            'Appsales model is not ready.\n'
+            'Check that ner_model.tflite exists under appsales/assets.';
+      }
     });
 
     // Show success message
@@ -529,6 +596,7 @@ class _BusinessCardScannerState extends State<BusinessCardScanner> {
       _emailController.clear();
       _phoneController.clear();
       _fullTextController.clear();
+      _appsalesResultController.clear();
       _recognizedFullText = '';
     });
   }
@@ -555,11 +623,13 @@ class _BusinessCardScannerState extends State<BusinessCardScanner> {
 
   @override
   void dispose() {
+    _cardNerService.dispose();
     _nameController.dispose();
     _companyController.dispose();
     _emailController.dispose();
     _phoneController.dispose();
     _fullTextController.dispose();
+    _appsalesResultController.dispose();
     super.dispose();
   }
 
@@ -707,6 +777,51 @@ class _BusinessCardScannerState extends State<BusinessCardScanner> {
                       readOnly: true,
                       decoration: InputDecoration(
                         hintText: 'Full recognized text will appear here...',
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        filled: true,
+                        fillColor: Colors.grey[50],
+                        contentPadding: const EdgeInsets.all(12),
+                      ),
+                      style: const TextStyle(fontSize: 14),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+
+            Card(
+              elevation: 2,
+              child: Padding(
+                padding: const EdgeInsets.all(12.0),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Appsales Model Result',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      _appsalesStatus,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: _cardNerService.isReady ? Colors.green[700] : Colors.orange[800],
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: _appsalesResultController,
+                      maxLines: 3,
+                      minLines: 2,
+                      readOnly: true,
+                      decoration: InputDecoration(
+                        hintText: 'Appsales model output will appear here...',
                         border: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(8),
                         ),

@@ -42,3 +42,8 @@ android {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    // Required for TFLite models that use Flex ops (BiLSTM / TensorList ops)
+    implementation("org.tensorflow:tensorflow-lite-select-tf-ops:2.14.0")
+}
