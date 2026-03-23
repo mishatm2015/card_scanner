@@ -8,10 +8,17 @@ from sklearn.model_selection import train_test_split
 
 os.makedirs("assets", exist_ok=True)
 
-label2id = {"OTHER": 0, "NAME": 1, "COMPANY": 2,
-            "PHONE": 0, "EMAIL": 0, "ADDRESS": 0}
-id2label = {0: "OTHER", 1: "NAME", 2: "COMPANY"}
-NUM_LABELS = 3
+# 5 real classes — no collapsing PHONE/EMAIL into OTHER
+label2id = {
+    "OTHER": 0,
+    "NAME": 1,
+    "COMPANY": 2,
+    "PHONE": 3,
+    "EMAIL": 4,
+    "ADDRESS": 0,   # still treat address as OTHER (not enough data)
+}
+id2label = {0: "OTHER", 1: "NAME", 2: "COMPANY", 3: "PHONE", 4: "EMAIL"}
+NUM_LABELS = 5
 MAX_LEN = 32
 
 print("Step 1: Loading tokenizer...")
@@ -55,7 +62,7 @@ X_train, X_val, Y_train, Y_val = train_test_split(
 )
 print(f"Train: {len(X_train)} | Val: {len(X_val)}")
 
-print("Step 4: Building model (Conv1D - standard TFLite ops only, no Flex)...")
+print("Step 4: Building model (Conv1D - standard TFLite ops only)...")
 model = tf.keras.Sequential([
     tf.keras.layers.Embedding(
         input_dim=30522,
@@ -105,10 +112,12 @@ history = model.fit(
 best_val_acc = max(history.history["val_accuracy"])
 print(f"\nBest validation accuracy: {best_val_acc:.4f}")
 
-print("Step 6: Converting to TFLite (standard ops only)...")
-converter = tf.lite.TFLiteConverter.from_keras_model(model)
+print("Step 6: Exporting as SavedModel (Keras 3) then converting to TFLite...")
+import tempfile
+saved_model_dir = tempfile.mkdtemp()
+model.export(saved_model_dir)
+converter = tf.lite.TFLiteConverter.from_saved_model(saved_model_dir)
 converter.optimizations = [tf.lite.Optimize.DEFAULT]
-# Only standard built-in ops — no Flex/Select ops needed
 converter.target_spec.supported_ops = [tf.lite.OpsSet.TFLITE_BUILTINS]
 tflite_model = converter.convert()
 
@@ -122,3 +131,4 @@ print("\nDONE!")
 print(f"   assets/ner_model.tflite  ({size_mb:.2f} MB)")
 print("   assets/vocab.txt")
 print(f"   Best accuracy: {best_val_acc:.2%}")
+print(f"   Labels: {id2label}")

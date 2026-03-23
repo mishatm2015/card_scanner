@@ -4,10 +4,17 @@ import 'package:flutter/services.dart';
 import 'package:tflite_flutter/tflite_flutter.dart';
 
 class NerResult {
-  const NerResult({required this.name, required this.company});
+  const NerResult({
+    required this.name,
+    required this.company,
+    required this.phone,
+    required this.email,
+  });
 
   final String? name;
   final String? company;
+  final String? phone;
+  final String? email;
 }
 
 class _Prediction {
@@ -24,6 +31,9 @@ class CardNerService {
   static const int _other = 0;
   static const int _name = 1;
   static const int _company = 2;
+  static const int _phone = 3;
+  static const int _email = 4;
+  static const int _numLabels = 5;
   static const double _threshold = 0.70;
 
   Interpreter? _interpreter;
@@ -55,12 +65,14 @@ class CardNerService {
 
   Future<NerResult> extract(String text) async {
     if (!isReady || text.trim().isEmpty) {
-      return const NerResult(name: null, company: null);
+      return const NerResult(name: null, company: null, phone: null, email: null);
     }
 
     final chunks = _generateCandidateChunks(text);
     final nameCandidates = <MapEntry<String, double>>[];
     final companyCandidates = <MapEntry<String, double>>[];
+    final phoneCandidates = <MapEntry<String, double>>[];
+    final emailCandidates = <MapEntry<String, double>>[];
 
     for (final chunk in chunks) {
       if (_isJunk(chunk)) {
@@ -75,18 +87,27 @@ class CardNerService {
         nameCandidates.add(MapEntry(chunk, prediction.confidence));
       } else if (prediction.labelId == _company) {
         companyCandidates.add(MapEntry(chunk, prediction.confidence));
+      } else if (prediction.labelId == _phone) {
+        phoneCandidates.add(MapEntry(chunk, prediction.confidence));
+      } else if (prediction.labelId == _email) {
+        emailCandidates.add(MapEntry(chunk, prediction.confidence));
       }
     }
 
-    final name = _pickBestCandidate(nameCandidates);
-    final company = _pickBestCandidate(companyCandidates);
+    var name = _pickBestCandidate(nameCandidates);
+    var company = _pickBestCandidate(companyCandidates);
+    final phone = _pickBestCandidate(phoneCandidates);
+    final email = _pickBestCandidate(emailCandidates);
+
     if (name != null && company != null && name.toLowerCase() == company.toLowerCase()) {
       if (_maxConfidence(nameCandidates, name) >= _maxConfidence(companyCandidates, company)) {
-        return NerResult(name: name, company: null);
+        company = null;
+      } else {
+        name = null;
       }
-      return NerResult(name: null, company: company);
     }
-    return NerResult(name: name, company: company);
+
+    return NerResult(name: name, company: company, phone: phone, email: email);
   }
 
   _Prediction? _classify(String input) {
@@ -99,7 +120,7 @@ class CardNerService {
     final modelInput = <List<double>>[tokenIds.map((id) => id.toDouble()).toList()];
     final modelOutput = List.generate(
       1,
-      (_) => List<double>.filled(3, 0),
+      (_) => List<double>.filled(_numLabels, 0),
       growable: false,
     );
 
@@ -134,7 +155,7 @@ class CardNerService {
   }
 
   List<String> _tokenizeToWordPieces(String input) {
-    final normalized = input.toLowerCase().replaceAll(RegExp(r'[^a-z0-9 ]'), ' ');
+    final normalized = input.toLowerCase().replaceAll(RegExp(r'[^a-z0-9@. ]'), ' ');
     final words = normalized
         .split(RegExp(r'\s+'))
         .where((word) => word.isNotEmpty)
@@ -179,13 +200,8 @@ class CardNerService {
     if (value.isEmpty) {
       return true;
     }
-    if (value.contains('@') ||
-        value.toLowerCase().startsWith('www') ||
+    if (value.toLowerCase().startsWith('www') ||
         value.toLowerCase().startsWith('http')) {
-      return true;
-    }
-    final digitCount = RegExp(r'\d').allMatches(value).length;
-    if (digitCount > 3) {
       return true;
     }
     return value.length <= 1;

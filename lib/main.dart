@@ -37,6 +37,7 @@ class _BusinessCardScannerState extends State<BusinessCardScanner> {
   final TextEditingController _emailController = TextEditingController();
   final TextEditingController _phoneController = TextEditingController();
   final TextEditingController _fullTextController = TextEditingController();
+  final TextEditingController _dartLogicResultController = TextEditingController();
   final TextEditingController _appsalesResultController = TextEditingController();
 
   final ImagePicker _picker = ImagePicker();
@@ -45,11 +46,12 @@ class _BusinessCardScannerState extends State<BusinessCardScanner> {
   String _recognizedFullText = '';
   String _appsalesStatus = 'Appsales model not initialized yet.';
 
-  String _formatAppsalesResult(String? name, String? company) {
-    final resolvedName = (name == null || name.trim().isEmpty) ? 'Not found' : name;
-    final resolvedCompany =
-        (company == null || company.trim().isEmpty) ? 'Not found' : company;
-    return 'Name: $resolvedName\nCompany: $resolvedCompany';
+  String _formatAppsalesResult(String? name, String? company, String? phone, String? email) {
+    final n = (name == null || name.trim().isEmpty) ? 'Not found' : name;
+    final c = (company == null || company.trim().isEmpty) ? 'Not found' : company;
+    final p = (phone == null || phone.trim().isEmpty) ? 'Not found' : phone;
+    final e = (email == null || email.trim().isEmpty) ? 'Not found' : email;
+    return 'Name: $n\nCompany: $c\nPhone: $p\nEmail: $e';
   }
 
   @override
@@ -222,7 +224,7 @@ class _BusinessCardScannerState extends State<BusinessCardScanner> {
       return best;
     }
 
-    final email = emailRegExp.firstMatch(text)?.group(0);
+    String? email = emailRegExp.firstMatch(text)?.group(0);
 
     String? phone;
     for (final line in rawLines) {
@@ -532,14 +534,27 @@ class _BusinessCardScannerState extends State<BusinessCardScanner> {
           );
     }
 
+    // Capture Dart logic results before ML model overrides
+    final dartName = name;
+    final dartCompany = company;
+    final dartPhone = phone;
+    final dartEmail = email;
+
     String? appsalesName;
     String? appsalesCompany;
+    String? appsalesPhone;
+    String? appsalesEmail;
     if (_cardNerService.isReady) {
       final mlResult = await _cardNerService.extract(text);
       appsalesName = mlResult.name;
       appsalesCompany = mlResult.company;
+      // ML model tokenizer strips phone/email formatting, fall back to regex
+      appsalesPhone = mlResult.phone ?? dartPhone;
+      appsalesEmail = mlResult.email ?? dartEmail;
       name = mlResult.name ?? name;
       company = mlResult.company ?? company;
+      phone = mlResult.phone ?? phone;
+      email = mlResult.email ?? email;
       _appsalesStatus = 'Appsales model ready.';
     } else {
       _appsalesStatus = 'Appsales model not ready.';
@@ -551,9 +566,17 @@ class _BusinessCardScannerState extends State<BusinessCardScanner> {
       _companyController.text = company ?? '';
       _emailController.text = email ?? '';
       _phoneController.text = phone ?? '';
+      _dartLogicResultController.text = _formatAppsalesResult(
+        dartName,
+        dartCompany,
+        dartPhone,
+        dartEmail,
+      );
       _appsalesResultController.text = _formatAppsalesResult(
         appsalesName,
         appsalesCompany,
+        appsalesPhone,
+        appsalesEmail,
       );
       if (!_cardNerService.isReady) {
         _appsalesResultController.text =
@@ -596,6 +619,7 @@ class _BusinessCardScannerState extends State<BusinessCardScanner> {
       _emailController.clear();
       _phoneController.clear();
       _fullTextController.clear();
+      _dartLogicResultController.clear();
       _appsalesResultController.clear();
       _recognizedFullText = '';
     });
@@ -629,6 +653,7 @@ class _BusinessCardScannerState extends State<BusinessCardScanner> {
     _emailController.dispose();
     _phoneController.dispose();
     _fullTextController.dispose();
+    _dartLogicResultController.dispose();
     _appsalesResultController.dispose();
     super.dispose();
   }
@@ -800,7 +825,49 @@ class _BusinessCardScannerState extends State<BusinessCardScanner> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      'Appsales Model Result',
+                      'Dart Logic Result (Python → Dart)',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Regex & scoring algorithm (translated from Python)',
+                      style: TextStyle(fontSize: 12, color: Colors.blue[700]),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: _dartLogicResultController,
+                      maxLines: 4,
+                      minLines: 2,
+                      readOnly: true,
+                      decoration: InputDecoration(
+                        hintText: 'Dart logic output will appear here...',
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        filled: true,
+                        fillColor: Colors.blue[50],
+                        contentPadding: const EdgeInsets.all(12),
+                      ),
+                      style: const TextStyle(fontSize: 14),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+
+            Card(
+              elevation: 2,
+              child: Padding(
+                padding: const EdgeInsets.all(12.0),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Appsales Model Result (TFLite)',
                       style: TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.bold,
