@@ -37,7 +37,6 @@ class _BusinessCardScannerState extends State<BusinessCardScanner> {
   final TextEditingController _emailController = TextEditingController();
   final TextEditingController _phoneController = TextEditingController();
   final TextEditingController _fullTextController = TextEditingController();
-  final TextEditingController _dartLogicResultController = TextEditingController();
   final TextEditingController _appsalesResultController = TextEditingController();
 
   final ImagePicker _picker = ImagePicker();
@@ -81,7 +80,7 @@ class _BusinessCardScannerState extends State<BusinessCardScanner> {
         _appsalesResultController.text =
             'Appsales model not loaded.\n'
             'Expected assets:\n'
-            '- appsales/assets/ner_model.tflite\n'
+            '- appsales/assets/model_float16.tflite\n'
             '- appsales/assets/vocab.txt\n'
             'Error: $e';
       });
@@ -161,432 +160,112 @@ class _BusinessCardScannerState extends State<BusinessCardScanner> {
   }
 
   Future<void> _extractDetails(String text) async {
-    final noisePatterns = [
-      RegExp(r'F\d+$', caseSensitive: false),
-      RegExp(r'PrtScr', caseSensitive: false),
-      RegExp(r'Backspac', caseSensitive: false),
-      RegExp(r'Insert|Delete', caseSensitive: false),
-      RegExp(r'Sign In', caseSensitive: false),
-      RegExp(r'°C|Sunny', caseSensitive: false),
-      RegExp(r'Create Learn Support', caseSensitive: false),
-      RegExp(r'free-business-card-maker', caseSensitive: false),
-      RegExp(r'^[%&()]+$'),
-    ];
+    String? name;
+    String? company;
+    String? phone;
+    String? email;
 
+    final lines = text
+        .split('\n')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
     final emailRegExp = RegExp(
-      r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}',
+      r'[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}',
       caseSensitive: false,
     );
     final phoneRegExp = RegExp(
       r'(?:\+?\d{1,3}[\s.\-]?)?(?:\(?\d{2,5}\)?[\s.\-]?){2,4}\d{2,5}',
     );
-    final websiteRegExp = RegExp(
-      r'(?:https?:\/\/)?(?:www\.)?[A-Za-z0-9-]+\.[A-Za-z]{2,}(?:\.[A-Za-z]{2,})?',
-      caseSensitive: false,
-    );
 
-    final rawLines = text
-        .split('\n')
-        .map((line) => line.trim())
-        .where((line) => line.isNotEmpty)
-        .where((line) {
-          if (line.length < 2) {
-            return false;
-          }
-          if (RegExp(r'^[^\w\s]+$').hasMatch(line)) {
-            return false;
-          }
-          return !noisePatterns.any((pattern) => pattern.hasMatch(line));
-        })
-        .toList();
-
-    String cleanPhone(String value) {
-      final cleaned = value.replaceAll(RegExp(r'[^\d+]'), '');
-      if (cleaned.startsWith('+')) {
-        return cleaned;
-      }
-      return cleaned;
+    if (email == null || email.trim().isEmpty) {
+      final emailMatch = emailRegExp.firstMatch(text);
+      email = emailMatch?.group(0);
+    }
+    if (phone == null || phone.trim().isEmpty) {
+      final phoneMatch = phoneRegExp.firstMatch(text);
+      phone = phoneMatch?.group(0);
     }
 
-    String? pickPhoneFromText(String source) {
-      final matches = phoneRegExp.allMatches(source);
-      String? best;
-      for (final match in matches) {
-        final candidate = cleanPhone(match.group(0) ?? '');
-        final digits = candidate.replaceAll('+', '');
-        if (digits.length < 7 || digits.length > 15) {
-          continue;
-        }
-        if (best == null || digits.length > best.replaceAll('+', '').length) {
-          best = candidate;
-        }
-      }
-      return best;
+    bool isLikelyName(String line) {
+      final parts = line.split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
+      if (parts.length < 2 || parts.length > 4) return false;
+      if (line.contains('@') || phoneRegExp.hasMatch(line)) return false;
+      if (!RegExp(r"^[A-Za-z .'\-]+$").hasMatch(line)) return false;
+      return true;
     }
 
-    String? email = emailRegExp.firstMatch(text)?.group(0);
-
-    String? phone;
-    for (final line in rawLines) {
+    bool isLikelyCompany(String line) {
       final lower = line.toLowerCase();
-      if (lower.contains('phone') ||
-          lower.contains('mobile') ||
-          lower.contains('mob') ||
-          lower.contains('tel') ||
-          lower.contains('contact')) {
-        phone = pickPhoneFromText(line);
-        if (phone != null) {
+      if (lower.contains('manager') ||
+          lower.contains('director') ||
+          lower.contains('president') ||
+          lower.contains('sales') ||
+          lower.contains('region')) {
+        return false;
+      }
+      if (line.contains('@') || phoneRegExp.hasMatch(line)) return false;
+      return RegExp(r'^[A-Za-z][A-Za-z &.\-]{1,40}$').hasMatch(line);
+    }
+
+    if (name == null || name.trim().isEmpty) {
+      for (var i = lines.length - 1; i >= 0; i--) {
+        if (isLikelyName(lines[i])) {
+          name = lines[i];
           break;
         }
       }
     }
-    phone ??= pickPhoneFromText(text);
 
-    final addressKeywords = [
-      'street',
-      'st',
-      'road',
-      'rd',
-      'avenue',
-      'ave',
-      'lane',
-      'ln',
-      'drive',
-      'dr',
-      'boulevard',
-      'blvd',
-      'floor',
-      'fl',
-      'suite',
-      'ste',
-      'building',
-      'near',
-      'behind',
-      'opposite',
-      'opp',
-      'po box',
-      'p.o',
-      'pin',
-      'zip',
-      'city',
-      'state',
-    ];
-    final designationKeywords = [
-      'ceo',
-      'cto',
-      'cfo',
-      'manager',
-      'director',
-      'founder',
-      'owner',
-      'engineer',
-      'developer',
-      'designer',
-      'consultant',
-      'sales',
-      'marketing',
-      'executive',
-      'president',
-      'vice president',
-      'assistant',
-      'officer',
-      'specialist',
-      'department',
-    ];
-    final companyKeywords = [
-      'inc',
-      'llc',
-      'ltd',
-      'limited',
-      'corp',
-      'corporation',
-      'company',
-      'co.',
-      'group',
-      'solutions',
-      'solution',
-      'systems',
-      'technologies',
-      'technology',
-      'tech',
-      'services',
-      'service',
-      'hospital',
-      'clinic',
-      'medical',
-      'pharma',
-      'labs',
-      'school',
-      'college',
-      'university',
-      'studio',
-      'agency',
-      'associates',
-      'enterprises',
-      'traders',
-      'pvt',
-      'private',
-    ];
-
-    bool hasMostlyLetters(String value) {
-      final letters = RegExp(r'[A-Za-z]').allMatches(value).length;
-      return letters >= (value.length * 0.55);
-    }
-
-    bool looksLikeAddress(String lowerLine) {
-      return addressKeywords.any((keyword) => lowerLine.contains(keyword)) ||
-          RegExp(r'\b\d{5,6}\b').hasMatch(lowerLine);
-    }
-
-    bool looksLikeDesignation(String lowerLine) {
-      return designationKeywords.any((keyword) => lowerLine.contains(keyword));
-    }
-
-    bool looksLikeCompanyKeyword(String lowerLine) {
-      return companyKeywords.any((keyword) => lowerLine.contains(keyword));
-    }
-
-    bool looksLikeWebsite(String line) {
-      return line.toLowerCase().contains('www.') || websiteRegExp.hasMatch(line);
-    }
-
-    bool isContactLine(String line) {
-      final lowerLine = line.toLowerCase();
-      return emailRegExp.hasMatch(line) ||
-          phoneRegExp.hasMatch(line) ||
-          lowerLine.contains('email') ||
-          lowerLine.contains('phone') ||
-          lowerLine.contains('mobile') ||
-          lowerLine.contains('mob') ||
-          lowerLine.contains('tel') ||
-          looksLikeWebsite(line);
-    }
-
-    int nameScore(String line, int index, List<String> allLines) {
-      final lowerLine = line.toLowerCase();
-      if (isContactLine(line) || looksLikeAddress(lowerLine)) {
-        return -100;
-      }
-      if (!hasMostlyLetters(line)) {
-        return -100;
-      }
-
-      final words = line.split(RegExp(r'\s+')).where((word) => word.isNotEmpty).toList();
-      if (words.isEmpty || words.length > 4) {
-        return -100;
-      }
-      if (!RegExp(r"^[A-Za-z .'\-]+$").hasMatch(line)) {
-        return -100;
-      }
-
-      // Penalize generic phrases that are section headers, not names
-      final genericPhrases = [
-        'your support team',
-        'support team',
-        'contact us',
-        'our team',
-        'team members',
-        'staff',
-        'personnel',
-        'taking care',
-      ];
-      if (genericPhrases.any((phrase) => lowerLine.contains(phrase))) {
-        return -50;
-      }
-
-      var score = 0;
-      if (index <= 2) {
-        score += 20;
-      }
-      if (words.length == 2) {
-        score += 35; // Two-word names are most common (First Last)
-      } else if (words.length == 3) {
-        score += 15; // Three words less common
-      } else if (words.length == 1) {
-        score += 8; // Single word names less common
-      }
-      if (line.length >= 4 && line.length <= 28) {
-        score += 15;
-      }
-      if (words.every((word) => word[0] == word[0].toUpperCase())) {
-        score += 25; // Proper case is strong indicator
-      }
-      if (line == line.toUpperCase() && words.length >= 2) {
-        score -= 15; // All caps less likely to be a name
-      }
-      if (looksLikeCompanyKeyword(lowerLine)) {
-        score -= 40;
-      }
-      if (looksLikeDesignation(lowerLine)) {
-        score -= 20;
-      }
-      
-      // Bonus: if next line looks like a designation, this is likely the name
-      if (index + 1 < allLines.length) {
-        final nextLine = allLines[index + 1].toLowerCase();
-        if (looksLikeDesignation(nextLine)) {
-          score += 30; // Strong indicator this is a name
+    if (company == null || company.trim().isEmpty) {
+      for (final line in lines) {
+        if (line == name) continue;
+        if (isLikelyCompany(line)) {
+          company = line;
+          break;
         }
       }
-      
-      return score;
     }
 
-    int companyScore(String line, int index) {
-      final lowerLine = line.toLowerCase();
-      if (isContactLine(line) || looksLikeAddress(lowerLine)) {
-        return -100;
-      }
-      if (!hasMostlyLetters(line)) {
-        return -100;
-      }
-
-      final words = line.split(RegExp(r'\s+')).where((word) => word.isNotEmpty).toList();
-      if (words.isEmpty) {
-        return -100;
-      }
-      if (!RegExp(r"^[A-Za-z0-9 .,'&()\-]+$").hasMatch(line)) {
-        return -100;
-      }
-
-      // Penalize generic phrases
-      final genericPhrases = [
-        'your support team',
-        'support team',
-        'taking care',
-        'contact us',
-      ];
-      if (genericPhrases.any((phrase) => lowerLine.contains(phrase))) {
-        return -50;
-      }
-
-      var score = 0;
-      if (index <= 3) {
-        score += 20; // Companies often appear early
-      }
-      // Single word companies are common (brand names like "Ariel")
-      if (words.length == 1) {
-        score += 25;
-      } else if (words.length >= 2) {
-        score += 20;
-      }
-      if (line.length >= 3 && line.length <= 42) {
-        score += 15;
-      }
-      if (line == line.toUpperCase()) {
-        score += 20; // All caps often indicates company
-      }
-      if (looksLikeCompanyKeyword(lowerLine)) {
-        score += 35;
-      }
-      if (looksLikeDesignation(lowerLine)) {
-        score -= 25;
-      }
-      
-      // Bonus for single-word brand names (common pattern)
-      if (words.length == 1 && line.length >= 3 && line.length <= 15) {
-        score += 15;
-      }
-      
-      return score;
-    }
-
-    String? name;
-    String? company;
-    var bestNameScore = -100;
-    var bestCompanyScore = -100;
-
-    for (var i = 0; i < rawLines.length; i++) {
-      final line = rawLines[i];
-      final currentNameScore = nameScore(line, i, rawLines);
-      if (currentNameScore > bestNameScore) {
-        bestNameScore = currentNameScore;
-        name = line;
-      }
-
-      final currentCompanyScore = companyScore(line, i);
-      if (currentCompanyScore > bestCompanyScore) {
-        bestCompanyScore = currentCompanyScore;
-        company = line;
-      }
-    }
-
-    if (bestNameScore < 20) {
-      name = null;
-    }
-    if (bestCompanyScore < 20) {
-      company = null;
-    }
-    if (name != null && company == name) {
-      company = rawLines
-          .where((line) => line != name)
-          .fold<String?>(
-            null,
-            (best, line) {
-              if (best == null) {
-                return companyScore(line, rawLines.indexOf(line)) > 20 ? line : null;
-              }
-              return companyScore(line, rawLines.indexOf(line)) >
-                      companyScore(best, rawLines.indexOf(best))
-                  ? line
-                  : best;
-            },
-          );
-    }
-
-    // Capture Dart logic results before ML model overrides
-    final dartName = name;
-    final dartCompany = company;
-    final dartPhone = phone;
-    final dartEmail = email;
-
-    String? appsalesName;
-    String? appsalesCompany;
-    String? appsalesPhone;
-    String? appsalesEmail;
+    var modelStatus = 'Appsales model not ready.';
     if (_cardNerService.isReady) {
-      final mlResult = await _cardNerService.extract(text);
-      appsalesName = mlResult.name;
-      appsalesCompany = mlResult.company;
-      // ML model tokenizer strips phone/email formatting, fall back to regex
-      appsalesPhone = mlResult.phone ?? dartPhone;
-      appsalesEmail = mlResult.email ?? dartEmail;
-      name = mlResult.name ?? name;
-      company = mlResult.company ?? company;
-      phone = mlResult.phone ?? phone;
-      email = mlResult.email ?? email;
-      _appsalesStatus = 'Appsales model ready.';
-    } else {
-      _appsalesStatus = 'Appsales model not ready.';
+      try {
+        final modelResult = await _cardNerService.extract(text);
+        name = (modelResult.name != null && modelResult.name!.trim().isNotEmpty)
+            ? modelResult.name
+            : name;
+        company =
+            (modelResult.company != null && modelResult.company!.trim().isNotEmpty)
+                ? modelResult.company
+                : company;
+        phone = (modelResult.phone != null && modelResult.phone!.trim().isNotEmpty)
+            ? modelResult.phone
+            : phone;
+        email = (modelResult.email != null && modelResult.email!.trim().isNotEmpty)
+            ? modelResult.email
+            : email;
+        modelStatus = 'Appsales model ready.';
+      } catch (e) {
+        modelStatus = 'Appsales model fallback mode.';
+        debugPrint('Model extract failed, using OCR fallback: $e');
+      }
     }
 
-    // Update text fields
     setState(() {
+      _appsalesStatus = modelStatus;
       _nameController.text = name ?? '';
       _companyController.text = company ?? '';
       _emailController.text = email ?? '';
       _phoneController.text = phone ?? '';
-      _dartLogicResultController.text = _formatAppsalesResult(
-        dartName,
-        dartCompany,
-        dartPhone,
-        dartEmail,
-      );
       _appsalesResultController.text = _formatAppsalesResult(
-        appsalesName,
-        appsalesCompany,
-        appsalesPhone,
-        appsalesEmail,
+        name,
+        company,
+        phone,
+        email,
       );
-      if (!_cardNerService.isReady) {
-        _appsalesResultController.text =
-            'Appsales model is not ready.\n'
-            'Check that ner_model.tflite exists under appsales/assets.';
-      }
     });
 
-    // Show success message
-    if (email != null || phone != null || name != null) {
+    if (email != null || phone != null || name != null || company != null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Business card information extracted successfully!'),
@@ -619,7 +298,6 @@ class _BusinessCardScannerState extends State<BusinessCardScanner> {
       _emailController.clear();
       _phoneController.clear();
       _fullTextController.clear();
-      _dartLogicResultController.clear();
       _appsalesResultController.clear();
       _recognizedFullText = '';
     });
@@ -653,7 +331,6 @@ class _BusinessCardScannerState extends State<BusinessCardScanner> {
     _emailController.dispose();
     _phoneController.dispose();
     _fullTextController.dispose();
-    _dartLogicResultController.dispose();
     _appsalesResultController.dispose();
     super.dispose();
   }
@@ -807,48 +484,6 @@ class _BusinessCardScannerState extends State<BusinessCardScanner> {
                         ),
                         filled: true,
                         fillColor: Colors.grey[50],
-                        contentPadding: const EdgeInsets.all(12),
-                      ),
-                      style: const TextStyle(fontSize: 14),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(height: 16),
-
-            Card(
-              elevation: 2,
-              child: Padding(
-                padding: const EdgeInsets.all(12.0),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Dart Logic Result (Python → Dart)',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'Regex & scoring algorithm (translated from Python)',
-                      style: TextStyle(fontSize: 12, color: Colors.blue[700]),
-                    ),
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: _dartLogicResultController,
-                      maxLines: 4,
-                      minLines: 2,
-                      readOnly: true,
-                      decoration: InputDecoration(
-                        hintText: 'Dart logic output will appear here...',
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        filled: true,
-                        fillColor: Colors.blue[50],
                         contentPadding: const EdgeInsets.all(12),
                       ),
                       style: const TextStyle(fontSize: 14),

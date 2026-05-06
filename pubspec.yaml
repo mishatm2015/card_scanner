@@ -62,7 +62,7 @@ flutter:
   uses-material-design: true
   assets:
     - appsales/assets/vocab.txt
-    - appsales/assets/ner_model.tflite
+    - appsales/assets/model_float16.tflite
 
   # To add assets to your application, add an assets section, like this:
   # assets:

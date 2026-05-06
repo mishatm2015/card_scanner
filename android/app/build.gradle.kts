@@ -44,6 +44,5 @@ flutter {
 }
 
 dependencies {
-    // Required for TFLite models that use Flex ops (BiLSTM / TensorList ops)
-    implementation("org.tensorflow:tensorflow-lite-select-tf-ops:2.14.0")
+    implementation("org.tensorflow:tensorflow-lite-select-tf-ops:2.16.1")
 }
